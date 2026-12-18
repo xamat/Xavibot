@@ -1,0 +1,64 @@
+name: Deploy backend to Cloud Run
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/server/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'Dockerfile'
+      - '.github/workflows/deploy-backend.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: backend-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/852440180218/locations/global/workloadIdentityPools/github-pool/providers/github-provider
+          service_account: github-deployer@xavibot-personal.iam.gserviceaccount.com
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
+
+      - name: Build and push image
+        run: |
+          IMAGE=us-central1-docker.pkg.dev/xavibot-personal/xavibot/app-image:${{ github.sha }}
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      - name: Deploy to Cloud Run
+        run: |
+          gcloud run deploy xavibot-backend \
+            --image "$IMAGE" \
+            --region us-central1 \
+            --platform managed
+
+      - name: Verify health
+        run: |
+          for i in 1 2 3 4 5; do
+            if curl -fsS https://xavibot-backend-852440180218.us-central1.run.app/health; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Health check failed"
+          exit 1
